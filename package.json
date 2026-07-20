@@ -1,0 +1,13 @@
+{
+  "name": "ai-store-gantt",
+  "version": "1.0.0",
+  "description": "AI门店倍增系统 · 协作甘特图（可编辑 + 多人实时同步）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {}
+}
