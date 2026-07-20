@@ -1,0 +1,8 @@
+{
+  "name": "ai-store-gantt",
+  "description": "AI门店倍增系统协作甘特图（可编辑 + 多人实时同步）",
+  "run": {
+    "command": "node server.js"
+  },
+  "public": true
+}
