@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI门店倍增系统 · 协作甘特图（可编辑·多人同步）</title>
+<title>AI门店倍增系统 · 协作甘特图（可拖拽编辑·多人同步）</title>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body {
@@ -325,15 +325,20 @@ body {
   font-weight: bold;
   color: #fff;
   overflow: hidden;
-  cursor: pointer;
-  transition: transform 0.2s, box-shadow 0.2s;
+  cursor: grab;
+  transition: box-shadow 0.2s;
   border: 1px solid rgba(255,255,255,0.1);
   user-select: none;
 }
+.task-bar:active { cursor: grabbing; }
 .task-bar:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.4), 0 0 0 2px rgba(212,175,55,0.4);
   z-index: 5;
+}
+.task-bar.dragging {
+  opacity: 0.8;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.5), 0 0 0 3px #D4AF37;
+  z-index: 20;
 }
 .task-bar .bar-fill {
   position: absolute;
@@ -347,6 +352,21 @@ body {
   position: relative;
   z-index: 2;
   text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+}
+/* 拖拽手柄 */
+.drag-handle-left, .drag-handle-right {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: ew-resize;
+  z-index: 10;
+  border-radius: 2px;
+}
+.drag-handle-left { left: 0; }
+.drag-handle-right { right: 0; }
+.drag-handle-left:hover, .drag-handle-right:hover {
+  background: rgba(255,255,255,0.3);
 }
 
 .task-bar.status-done { background: #1B4D33; color: #3FD27E; }
@@ -769,6 +789,25 @@ body {
   background: #7A3040;
 }
 
+/* 拖拽提示 */
+.drag-hint {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #D4AF37;
+  color: #0D1B3E;
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: bold;
+  z-index: 500;
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
+}
+.drag-hint.show { opacity: 1; }
+
 /* ===== 底部 ===== */
 .footer {
   text-align: center;
@@ -812,6 +851,9 @@ body {
 </style>
 </head>
 <body>
+
+<!-- 拖拽提示 -->
+<div class="drag-hint" id="dragHint">🖱️ 拖动任务条调整时间 | 拖动左右边缘调整起止日期</div>
 
 <!-- 保存提示 -->
 <div class="save-toast" id="saveToast">✅ 已保存</div>
@@ -875,7 +917,7 @@ body {
 
 <!-- ② 甘特图区 -->
 <div class="gantt-section">
-  <h2>① 项目甘特图（点击任务条即可编辑）</h2>
+  <h2>① 项目甘特图（🖱️拖动任务条改时间 | 拖动边缘改起止 | 双击编辑）</h2>
   <div class="gantt-wrap">
     <div class="gantt-header" id="ganttHeader"></div>
     <div class="gantt-body" id="ganttBody"></div>
@@ -924,7 +966,7 @@ body {
   </div>
 </div>
 
-<!-- 离线兜底数据（内联，确保双击/离线打开时内容永不丢失；与 data.json 一致） -->
+<!-- 离线兜底数据 -->
 <script>
 window.DEFAULT_DATA = {
   "project": {
@@ -993,6 +1035,9 @@ let currentEdit = null;
 let currentFilter = 'all';
 let pollTimer = null;
 
+// 拖拽状态
+let dragState = null; // { taskId, type:'move'|'resize-left'|'resize-right', startX, origStart, origEnd, totalDays, timelineWidth }
+
 const STATUS_CLASS = {"已完成":"status-done","进行中":"status-doing","待开始":"status-todo","有风险":"status-risk"};
 const STATUS_ICON = {"已完成":"✅","进行中":"🔄","待开始":"⏳","有风险":"⚠️"};
 const STATUS_TAG = {"已完成":"status-tag-done","进行中":"status-tag-doing","待开始":"status-tag-todo","有风险":"status-tag-risk"};
@@ -1006,7 +1051,111 @@ const pdate = s => new Date(s+"T00:00:00");
 const dd = (a,b) => Math.round((pdate(b)-pdate(a))/DAY);
 const fmt = d => (d.getMonth()+1)+"."+d.getDate();
 const fmtFull = d => d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+const addDays = (dateStr, n) => { const d = pdate(dateStr); d.setDate(d.getDate()+n); return fmtFull(d); };
 const nowStr = () => { const d=new Date(); return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")+":"+String(d.getSeconds()).padStart(2,"0"); };
+
+// ==================== 拖拽功能 ====================
+function startDrag(e, taskId, type) {
+  e.preventDefault();
+  e.stopPropagation();
+  
+  const task = DATA.tasks.find(t => t.id === taskId);
+  if (!task) return;
+  
+  const p = DATA.project;
+  const totalDays = dd(p.start, p.end) + 1;
+  const timelineEl = document.querySelector('.task-timeline');
+  const timelineWidth = timelineEl ? timelineEl.offsetWidth : 800;
+  
+  dragState = {
+    taskId,
+    type,
+    startX: e.clientX,
+    origStart: task.start,
+    origEnd: task.end,
+    totalDays,
+    timelineWidth
+  };
+  
+  // 高亮拖拽条
+  const bar = document.querySelector(`.task-bar[data-task-id="${taskId}"]`);
+  if (bar) bar.classList.add('dragging');
+  
+  // 显示提示
+  const hint = document.getElementById('dragHint');
+  hint.classList.add('show');
+  
+  document.addEventListener('mousemove', onDrag);
+  document.addEventListener('mouseup', stopDrag);
+  document.body.style.userSelect = 'none';
+  document.body.style.cursor = 'grabbing';
+}
+
+function onDrag(e) {
+  if (!dragState) return;
+  
+  const dx = e.clientX - dragState.startX;
+  const daysPerPx = dragState.totalDays / dragState.timelineWidth;
+  const dayShift = Math.round(dx * daysPerPx);
+  
+  if (dayShift === 0) return;
+  
+  const task = DATA.tasks.find(t => t.id === dragState.taskId);
+  if (!task) return;
+  
+  const pStart = DATA.project.start;
+  const pEnd = DATA.project.end;
+  
+  if (dragState.type === 'move') {
+    const origDuration = dd(dragState.origStart, dragState.origEnd);
+    const newStart = addDays(dragState.origStart, dayShift);
+    const newEnd = addDays(newStart, origDuration);
+    if (newStart >= pStart && newEnd <= pEnd) {
+      task.start = newStart;
+      task.end = newEnd;
+    }
+  } else if (dragState.type === 'resize-left') {
+    const newStart = addDays(dragState.origStart, dayShift);
+    if (newStart < dragState.origEnd && newStart >= pStart) {
+      task.start = newStart;
+    }
+  } else if (dragState.type === 'resize-right') {
+    const newEnd = addDays(dragState.origEnd, dayShift);
+    if (newEnd > task.start && newEnd <= pEnd) {
+      task.end = newEnd;
+    }
+  }
+  
+  renderGanttBody();
+  updateStats();
+  updateDragHint();
+}
+
+function stopDrag() {
+  if (dragState) {
+    const bar = document.querySelector(`.task-bar[data-task-id="${dragState.taskId}"]`);
+    if (bar) bar.classList.remove('dragging');
+    
+    // 隐藏提示
+    const hint = document.getElementById('dragHint');
+    hint.classList.remove('show');
+    
+    dragState = null;
+    save();
+  }
+  document.removeEventListener('mousemove', onDrag);
+  document.removeEventListener('mouseup', stopDrag);
+  document.body.style.userSelect = '';
+  document.body.style.cursor = '';
+}
+
+function updateDragHint() {
+  if (!dragState) return;
+  const task = DATA.tasks.find(t => t.id === dragState.taskId);
+  if (!task) return;
+  const hint = document.getElementById('dragHint');
+  hint.textContent = `📅 ${task.start} ~ ${task.end}（${dd(task.start, task.end)+1}天）`;
+}
 
 // ==================== 数据加载与同步 ====================
 async function load(){
@@ -1092,7 +1241,6 @@ function importData(){
   input.click();
 }
 
-// 通用下载
 function downloadBlob(content, filename, mime){
   const blob = content instanceof Blob ? content : new Blob([content], {type: mime});
   const a = document.createElement("a");
@@ -1104,20 +1252,17 @@ function downloadBlob(content, filename, mime){
   setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
 }
 
-// 导出 Excel（SpreadsheetML 多工作表，双击即开 / 飞书可导入）
 function exportExcel(){
   const xesc = s => (s==null?"":String(s)).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
   const c = (v,type="String") => `<Cell><Data ss:Type="${type}">${xesc(v)}</Data></Cell>`;
   const r = cells => `<Row>${cells.join("")}</Row>`;
   const mName = id => { const m=DATA.modules.find(x=>x.id===id); return m?m.name:""; };
-
   const taskHeader = r(["阶段","任务","负责人","开始日期","结束日期","进度%","状态","说明"].map(c));
   const taskRows = DATA.tasks.map(t => r([c(mName(t.module)),c(t.name),c(t.owner),c(t.start),c(t.end),c(t.progress,"Number"),c(t.status),c(t.note)]));
   const msHeader = r(["日期","里程碑名称"].map(c));
   const msRows = DATA.milestones.map(m => r([c(m.date),c(m.name)]));
   const riskHeader = r(["编号","风险描述","等级","责任人","状态"].map(c));
   const riskRows = DATA.risks.map(x => r([c(x.id),c(x.desc),c(x.level),c(x.owner),c(x.status)]));
-
   const sheet = (name,rows) => `<Worksheet ss:Name="${xesc(name)}"><Table>${rows.join("")}</Table></Worksheet>`;
   const xml = `<?xml version="1.0"?>
 <?mso-application progid="Excel.Sheet"?>
@@ -1126,18 +1271,16 @@ ${sheet("任务清单",[taskHeader,...taskRows])}
 ${sheet("关键里程碑",[msHeader,...msRows])}
 ${sheet("风险预警",[riskHeader,...riskRows])}
 </Workbook>`;
-
   const d = new Date().toISOString().slice(0,10);
   downloadBlob(xml, `AI门店倍增系统_甘特图_${d}.xls`, "application/vnd.ms-excel");
   toast("✅ Excel 已导出");
 }
 
-// 导出图片（SVG foreignObject + canvas，生成整页 PNG，无需外部库）
 function exportImage(){
   try{
     const styleText = Array.from(document.querySelectorAll('style')).map(s=>s.textContent).join("\n");
     const clone = document.body.cloneNode(true);
-    clone.querySelectorAll('.modal-overlay,.save-toast').forEach(e=>e.remove());
+    clone.querySelectorAll('.modal-overlay,.save-toast,.drag-hint').forEach(e=>e.remove());
     clone.querySelectorAll('script').forEach(e=>e.remove());
     const w = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
     const h = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
@@ -1199,28 +1342,18 @@ function updateStats(){
 
 function renderAll(){
   const p = DATA.project;
-  // Header
   $("#pname").textContent = p.name;
   $("#psub").textContent = p.goal || "";
   $("#dateRange").textContent = "📅 "+p.start+" — "+p.end+" · 负责人："+p.owner;
 
   updateStats();
-
-  // 甘特图
   renderGanttHeader();
   renderGanttBody();
-
-  // 任务卡片
   renderDetailCards();
-
-  // 里程碑
   renderMilestones();
-
-  // 风险
   renderRisks();
 
-  // 底部
-  $("#foot").textContent = "💡 所有修改自动保存 · 建议定期「导出数据备份」 · "+
+  $("#foot").textContent = "💡 🖱️拖动任务条调整时间 | 拖动边缘调整起止 | 双击/点击编辑 · 建议定期「导出数据备份」 · "+
     (backend?"团队协作模式：成员打开同一链接即可实时同步":"本地模式：运行 server.js 部署后团队可同步")+
     " · 生成日期 2026-07-20";
 }
@@ -1247,11 +1380,8 @@ function renderGanttBody(){
 
   DATA.modules.forEach(m => {
     const mTasks = DATA.tasks.filter(t=>t.module===m.id);
-
-    // 模块标题行
     html += `<div class="gantt-row group-header"><div class="task-label"><span class="task-name">${esc(m.name)}</span></div><div class="task-timeline"></div></div>`;
 
-    // 任务行
     mTasks.forEach(t => {
       if(!inFilter(t)) return;
       const startDay = dd(start,t.start);
@@ -1262,13 +1392,18 @@ function renderGanttBody(){
 
       html += `<div class="gantt-row" data-status="${t.status}">
         <div class="task-label">
-          <span class="task-name">${STATUS_ICON[t.status]||""} ${esc(t.name)}</span>
+          <span class="task-name" style="cursor:pointer" ondblclick="openModal('task','${t.id}')">${STATUS_ICON[t.status]||""} ${esc(t.name)}</span>
           <span class="owner">${esc(t.owner)}</span>
         </div>
         <div class="task-timeline">
-          <div class="task-bar ${sc}" style="left:${leftPct}%;width:${widthPct}%;" onclick="openModal('task','${t.id}')" title="${esc(t.name)}（${t.start}~${t.end}）">
+          <div class="task-bar ${sc}" style="left:${leftPct}%;width:${widthPct}%;" data-task-id="${t.id}"
+               onmousedown="startDrag(event, '${t.id}', 'move')"
+               ondblclick="openModal('task','${t.id}')"
+               title="🖱️拖动移动 | 拖动边缘调整起止 | 双击编辑">
+            <div class="drag-handle-left" onmousedown="startDrag(event, '${t.id}', 'resize-left')"></div>
             <div class="bar-fill" style="width:${t.progress||0}%"></div>
             <span class="bar-text">${t.progress||0}%</span>
+            <div class="drag-handle-right" onmousedown="startDrag(event, '${t.id}', 'resize-right')"></div>
           </div>
         </div>
       </div>`;
@@ -1312,14 +1447,13 @@ function renderDetailCards(){
 
     mTasks.forEach(t => {
       const tagClass = STATUS_TAG[t.status]||"";
-      const statusText = t.status;
       const barColor = t.status==="已完成"?"#3FD27E":t.status==="进行中"?"#5AA9FF":t.status==="有风险"?"#FF7090":"#9AA6C0";
 
-      html += `<div class="task-card" onclick="openModal('task','${t.id}')">
+      html += `<div class="task-card" ondblclick="openModal('task','${t.id}')" onclick="openModal('task','${t.id}')">
         <span class="edit-hint">✏️ 点击编辑</span>
         <div class="task-card-header">
           <div class="task-card-title">${esc(t.name)}</div>
-          <span class="task-card-status ${tagClass}">${statusText}</span>
+          <span class="task-card-status ${tagClass}">${t.status}</span>
         </div>
         <div class="task-card-meta">
           <span>👤 ${esc(t.owner)}</span>
@@ -1446,7 +1580,6 @@ function openModal(type, id){
   $("#modalDelete").style.display = (isNew || type==="milestone")?"none":"inline-block";
   $("#editModal").classList.add("show");
 
-  // 绑定保存
   $("#editModal").querySelector(".modal-btn.primary").onclick = () => saveModalData();
   $("#editModal").querySelector(".modal-btn.secondary").onclick = () => closeModal();
   if($("#modalDelete").style.display !== "none"){
@@ -1500,8 +1633,7 @@ function deleteCurrent(){
 
 function closeModal(){ $("#editModal").classList.remove("show"); currentEdit=null; }
 
-// 点击遮罩关闭
-$("#editModal").addEventListener("click", e => { if(e.target===$("#editModal")[0]) closeModal(); });
+$("#editModal").addEventListener("click", e => { if(e.target===document.getElementById("editModal")) closeModal(); });
 
 // ==================== 初始化 ====================
 load();
